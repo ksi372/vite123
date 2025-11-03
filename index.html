@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gemini → C++ Answer Copier</title>
+<style>
+body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; margin: 24px; background: #0b1220; color: #e8eef9; }
+.container { max-width: 800px; margin: 0 auto; }
+header { margin-bottom: 16px; }
+.card { background: #111a2e; border: 1px solid #223255; border-radius: 12px; padding: 16px; }
+label { display: block; margin: 8px 0; font-weight: 600; }
+textarea { width: 100%; min-height: 160px; resize: vertical; padding: 12px; border-radius: 8px; border: 1px solid #2c3e70; background: #0f1629; color: #e8eef9; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+button { appearance: none; padding: 10px 14px; border-radius: 10px; border: 1px solid #2c3e70; background: #2b5cff; color: white; font-weight: 600; cursor: pointer; }
+button:disabled { opacity: 0.6; cursor: not-allowed; }
+.row { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+small { color: #9ab0da; }
+pre { margin-top: 16px; white-space: pre-wrap; word-wrap: break-word; background: #0f1629; border: 1px solid #2c3e70; border-radius: 8px; padding: 12px; }
+.toast { position: fixed; right: 16px; bottom: 16px; background: #1fcb7d; color: #06210f; padding: 10px 12px; border-radius: 8px; border: 1px solid #0aa45b; box-shadow: 0 6px 24px rgba(0,0,0,0.3); display: none; }
+.error { background: #ff6767; border-color: #ff3b3b; color: #2a0000; }
+</style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      
+
+    <div class="card">
+      <label for="question"></label>
+      <textarea id="question" placeholder=""></textarea>
+      <div class="row">
+        <button id="generate"></button>
+        <small id="status"></small>
+      </div>
+      <pre id="output" placeholder=""></pre>
+    </div>
+  </div>
+
+  <div id="toast" class="toast">Copied to clipboard</div>
+
+<script>
+(function() {
+  const API_KEY = "AIzaSyBJRsgLMiuzW5jOrFD793HPEIZiiCwkc4w"; // Hardcoded per request
+  const MODEL = "gemini-2.0-flash"; // fast and cheap; change to 1.5-pro if desired
+  const ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${API_KEY}`;
+
+  const questionEl = document.getElementById('question');
+  const outputEl = document.getElementById('output');
+  const buttonEl = document.getElementById('generate');
+  const statusEl = document.getElementById('status');
+  const toastEl = document.getElementById('toast');
+
+  async function showToast(message, isError) {
+    toastEl.textContent = message;
+    toastEl.className = 'toast' + (isError ? ' error' : '');
+    toastEl.style.display = 'block';
+    await new Promise(r => setTimeout(r, 1600));
+    toastEl.style.display = 'none';
+  }
+
+  function toCppOnlyPrompt(userQuestion) {
+    return [
+      "You are a highly skilled competitive programmer.",
+      "Answer ONLY in C++17 (or newer) code,",
+      "- no extra commentary,",
+      "- no markdown fences,",
+      "- include necessary headers,",
+      "- include a minimal main() to demonstrate usage if appropriate.",
+      "If the task is a function only, provide a small main() that reads from stdin and writes to stdout for quick testing.",
+      "Question:",
+      userQuestion
+    ].join('\n');
+  }
+
+  function extractTextFromResponse(json) {
+    try {
+      const text = json.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+      return text.trim();
+    } catch (e) {
+      return '';
+    }
+  }
+
+  async function copyToClipboard(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (e) {
+      // Fallback: create a hidden textarea
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (_) {}
+      document.body.removeChild(ta);
+      return true;
+    }
+  }
+
+  async function generate() {
+    const question = questionEl.value.trim();
+    if (!question) {
+      showToast('Please paste a question.', true);
+      return;
+    }
+    outputEl.textContent = '';
+    statusEl.textContent = 'Thinking…';
+    buttonEl.disabled = true;
+
+    const payload = {
+      contents: [
+        { role: 'user', parts: [{ text: toCppOnlyPrompt(question) }] }
+      ],
+      generationConfig: {
+        temperature: 0.3,
+        topK: 32,
+        topP: 0.9,
+        maxOutputTokens: 2048
+      },
+      safetySettings: []
+    };
+
+    try {
+      const res = await fetch(ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`HTTP ${res.status}: ${text}`);
+      }
+
+      const data = await res.json();
+      const answer = extractTextFromResponse(data);
+
+      if (!answer) {
+        throw new Error('Empty response from model');
+      }
+
+      // Strip common markdown fences if any slipped through
+      const cleaned = answer
+        .replace(/^```[a-zA-Z+]*\n?/g, '')
+        .replace(/\n?```\s*$/g, '');
+
+      outputEl.textContent = cleaned;
+      await copyToClipboard(cleaned);
+      statusEl.textContent = 'Done. Copied to clipboard.';
+      showToast('C++ copied to clipboard', false);
+    } catch (err) {
+      console.error(err);
+      statusEl.textContent = 'Failed';
+      outputEl.textContent = String(err?.message || err || 'Unknown error');
+      showToast('Error: could not generate/copy', true);
+    } finally {
+      buttonEl.disabled = false;
+    }
+  }
+
+  buttonEl.addEventListener('click', generate);
+})();
+</script>
+</body>
+</html>
+
